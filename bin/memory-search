@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MEMORY_DIR="${MEMORY_DIR:-$HOME/memory}"
+
+usage() {
+  cat <<'EOF'
+Usage: memory-search [--dir <path>] [--help] <pattern>
+
+Deterministically search tiered Markdown memory from L1 to L3:
+  1. critical.md   (L1 wake-up state)
+  2. TASKS.md      (L2 active tasks)
+  3. graph.md      (L3 entity/decision graph)
+  4. 20*.md        (L2 daily logs)
+  5. closets/      (L3 reference closets)
+  6. episodic/     (L3 episodic archive)
+
+Options:
+  --dir <path>     Override memory directory (default: $HOME/memory)
+  -h, --help       Show this help message
+
+Exit codes:
+  0  One or more matches found
+  1  No matches found
+  2  Invalid usage or missing memory directory
+EOF
+}
+
+PATTERN=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dir)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --dir requires a path argument." >&2
+        exit 2
+      fi
+      MEMORY_DIR="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "Error: Unknown option '$1'." >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [[ -z "$PATTERN" ]]; then
+        PATTERN="$1"
+      else
+        PATTERN="$PATTERN $1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ $# -gt 0 && -z "$PATTERN" ]]; then
+  PATTERN="$*"
+fi
+
+if [[ -z "$PATTERN" ]]; then
+  echo "Error: Search pattern is required." >&2
+  usage >&2
+  exit 2
+fi
+
+if [[ ! -d "$MEMORY_DIR" ]]; then
+  echo "Error: Memory directory not found: $MEMORY_DIR" >&2
+  exit 2
+fi
+
+USE_RG=0
+if command -v rg >/dev/null 2>&1; then
+  USE_RG=1
+fi
+
+search_target() {
+  local target="$1"
+  local rc=0
+  if [[ "$USE_RG" -eq 1 ]]; then
+    rg -n -i --no-heading --color=never -- "$PATTERN" "$target" || rc=$?
+  else
+    grep -rnEi --color=never -- "$PATTERN" "$target" || rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    return 0
+  elif [[ "$rc" -eq 1 ]]; then
+    return 1
+  else
+    echo "Error: Search failed on '$target' (exit $rc)." >&2
+    return 2
+  fi
+}
+
+FOUND=0
+
+run_target() {
+  local target="$1"
+  if [[ -e "$target" ]]; then
+    if search_target "$target"; then
+      FOUND=1
+    fi
+  fi
+}
+
+run_target "$MEMORY_DIR/critical.md"
+run_target "$MEMORY_DIR/TASKS.md"
+run_target "$MEMORY_DIR/graph.md"
+
+shopt -s nullglob
+for daily_file in "$MEMORY_DIR"/20*.md; do
+  run_target "$daily_file"
+done
+shopt -u nullglob
+
+run_target "$MEMORY_DIR/closets"
+run_target "$MEMORY_DIR/episodic"
+
+if [[ "$FOUND" -eq 1 ]]; then
+  exit 0
+fi
+
+echo "No matches found for '$PATTERN' in $MEMORY_DIR." >&2
+exit 1
